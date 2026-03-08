@@ -1,10 +1,12 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { Campaign, SiteName } from '../types/campaign';
 import {
   fetchCampaigns,
+  fetchCampaignsSync,
   getNewCampaigns,
   markCampaignsAsSeen,
   simulateNewCampaign,
+  clearCache,
 } from '../services/campaignService';
 import { sendCampaignNotification, getNotificationPermission } from '../services/notificationService';
 import { SiteFilter } from './SiteFilter';
@@ -18,29 +20,53 @@ export function MainContent() {
   const [campaigns, setCampaigns] = useState<Campaign[]>([]);
   const [newCount, setNewCount] = useState(0);
   const [extraCampaigns, setExtraCampaigns] = useState<Campaign[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [lastFetched, setLastFetched] = useState<string | null>(null);
+  const fetchingRef = useRef(false);
 
-  const loadCampaigns = useCallback(() => {
-    const data = fetchCampaigns({
-      site: siteFilter ?? undefined,
-      limitedOnly,
-    });
-    setCampaigns([...extraCampaigns, ...data]);
-    setNewCount(
-      getNewCampaigns().length +
-        extraCampaigns.filter((c) => c.isNew).length
-    );
+  const loadCampaigns = useCallback(async () => {
+    if (fetchingRef.current) return;
+    fetchingRef.current = true;
+    setLoading(true);
+
+    try {
+      const data = await fetchCampaigns({
+        site: siteFilter ?? undefined,
+        limitedOnly,
+      });
+      setCampaigns([...extraCampaigns, ...data]);
+      setNewCount(
+        getNewCampaigns().length +
+          extraCampaigns.filter((c) => c.isNew).length
+      );
+      setLastFetched(new Date().toLocaleTimeString('ja-JP'));
+    } catch {
+      // フォールバック: 同期版を使用
+      const data = fetchCampaignsSync({
+        site: siteFilter ?? undefined,
+        limitedOnly,
+      });
+      setCampaigns([...extraCampaigns, ...data]);
+    } finally {
+      setLoading(false);
+      fetchingRef.current = false;
+    }
   }, [siteFilter, limitedOnly, extraCampaigns]);
 
   useEffect(() => {
     loadCampaigns();
   }, [loadCampaigns]);
 
+  const handleRefresh = async () => {
+    clearCache();
+    await loadCampaigns();
+  };
+
   const handleDismissNew = () => {
-    const allCampaigns = [...extraCampaigns, ...fetchCampaigns()];
+    const allCampaigns = [...extraCampaigns, ...campaigns];
     markCampaignsAsSeen(allCampaigns);
     setExtraCampaigns((prev) => prev.map((c) => ({ ...c, isNew: false })));
     setNewCount(0);
-    loadCampaigns();
   };
 
   const handleSimulate = () => {
@@ -72,14 +98,34 @@ export function MainContent() {
 
         <div className="flex items-center justify-between">
           <p className="text-sm text-gray-500">
-            {filtered.length}件のキャンペーン
+            {loading ? '取得中...' : `${filtered.length}件のキャンペーン`}
           </p>
+          <div className="flex items-center gap-3">
+            {lastFetched && (
+              <span className="text-xs text-gray-400">
+                最終取得: {lastFetched}
+              </span>
+            )}
+            <button
+              onClick={handleRefresh}
+              disabled={loading}
+              className="text-sm text-blue-600 hover:text-blue-800 disabled:text-gray-400 font-medium"
+            >
+              {loading ? '取得中...' : '再取得'}
+            </button>
+          </div>
         </div>
 
         <div className="space-y-4">
-          {filtered.length === 0 ? (
+          {loading && campaigns.length === 0 ? (
             <div className="text-center py-16 text-gray-400">
-              <p className="text-5xl mb-4">📭</p>
+              <div className="animate-spin text-5xl mb-4">&#9696;</div>
+              <p className="text-lg font-medium">キャンペーンを取得中...</p>
+              <p className="text-sm mt-1">ポイントサイトからデータを取得しています</p>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="text-center py-16 text-gray-400">
+              <p className="text-5xl mb-4">&#x1F4ED;</p>
               <p className="text-lg font-medium">該当するキャンペーンがありません</p>
               <p className="text-sm mt-1">フィルター条件を変更してみてください</p>
             </div>
